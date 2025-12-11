@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Luxurious Interactive Christmas Tree</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: #FFD700;
+        }
+
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        /* UI Overlay */
+        #ui-layer {
+            position: absolute;
+            z-index: 10;
+            pointer-events: none; /* Let clicks pass through to canvas */
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+
+        .hud-panel {
+            pointer-events: auto;
+            background: rgba(0, 0, 0, 0.6);
+            border: 1px solid #FFD700;
+            backdrop-filter: blur(5px);
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 0 15px rgba(255, 215, 0, 0.2);
+            transition: opacity 0.3s;
+        }
+
+        h1 {
+            font-size: 1.2rem;
+            margin: 0 0 10px 0;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            color: #FFD700;
+            text-shadow: 0 0 5px #FFD700;
+        }
+
+        /* Controls */
+        .controls-container {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            align-items: flex-start;
+        }
+
+        /* Slider Styling */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 200px;
+            height: 4px;
+            background: #333;
+            outline: none;
+            border-radius: 2px;
+            border: 1px solid #555;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            background: #FFD700;
+            cursor: pointer;
+            border-radius: 50%;
+            box-shadow: 0 0 10px #FFD700;
+        }
+
+        /* Buttons */
+        .btn {
+            background: transparent;
+            border: 1px solid #FFD700;
+            color: #FFD700;
+            padding: 8px 16px;
+            cursor: pointer;
+            text-transform: uppercase;
+            font-size: 0.8rem;
+            letter-spacing: 1px;
+            transition: all 0.3s;
+        }
+        .btn:hover {
+            background: #FFD700;
+            color: #000;
+            box-shadow: 0 0 15px #FFD700;
+        }
+
+        /* Camera Preview */
+        #webcam-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px;
+            height: 120px;
+            border: 1px solid #FFD700;
+            overflow: hidden;
+            display: none; /* Hidden until active */
+        }
+        #webcam {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror */
+        }
+        
+        #loading-screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            z-index: 100;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            transition: opacity 1s ease-out;
+        }
+        .loader {
+            width: 50px;
+            height: 50px;
+            border: 2px solid #333;
+            border-top: 2px solid #FFD700;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-bottom: 20px;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+        .status-text {
+            font-size: 0.9rem;
+            color: #888;
+        }
+    </style>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.9/+esm"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="loading-screen">
+        <div class="loader"></div>
+        <div id="loading-text">Loading 3D Engine & AI Vision...</div>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <div id="ui-layer">
+        <div class="hud-panel controls-container">
+            <h1>Galactic Xmas</h1>
+            <input type="file" id="photo-upload" multiple accept="image/*" style="display: none;">
+            <button class="btn" onclick="document.getElementById('photo-upload').click()">+ Upload Photos</button>
+            <div style="font-size: 0.7rem; color: #aaa;">Photos will spiral down the tree</div>
+        </div>
+
+        <div class="hud-panel controls-container" style="margin-top: auto;">
+            <label style="font-size: 0.8rem;">Explosion Factor</label>
+            <input type="range" id="explode-slider" min="0" max="1" step="0.01" value="0">
+            <div class="status-text" id="gesture-status">Mode: Slider Control</div>
+            <button class="btn" id="cam-btn">Enable Camera Control</button>
+        </div>
+    </div>
+
+    <div id="webcam-container" class="hud-panel">
+        <video id="webcam" autoplay playsinline></video>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+        import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+
+        // --- Configuration ---
+        const CONFIG = {
+            colors: {
+                red: 0xD00000,
+                blue: 0x0044AA,
+                gold: 0xFFD700,
+                silver: 0xEEEEEE,
+                bg: 0x000000
+            },
+            tree: {
+                height: 40,
+                radius: 15,
+                particleCount: 15000,
+                decoCount: 1200,
+                lightCount: 250
+            },
+            bloom: {
+                strength: 0.4,
+                radius: 0.5,
+                threshold: 0.8
+            }
+        };
+
+        // --- Global Variables ---
+        let scene, camera, renderer, composer, controls;
+        let treeParticles, decorationsInstancedMesh, photosGroup, starMesh, blinkLights;
+        let decoData = []; // Store original pos and direction for decos
+        let photoData = []; // Store original pos and direction for photos
+        let handLandmarker = undefined;
+        let webcamRunning = false;
+        let video = document.getElementById("webcam");
+        let lastVideoTime = -1;
+        
+        // State
+        const state = {
+            explosion: 0, // 0 to 1
+            targetExplosion: 0,
+            rotationSpeed: 0.001, // Automatic base rotation
+            targetRotationSpeed: 0.001,
+            userRotation: 0,
+            time: 0
+        };
+
+        // --- Initialization ---
+        async function init() {
+            // 1. Scene Setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(CONFIG.colors.bg);
+            scene.fog = new THREE.FogExp2(CONFIG.colors.bg, 0.015);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 15, 60);
+
+            renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.toneMapping = THREE.ReinhardToneMapping;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // 2. Post Processing
+            const renderScene = new RenderPass(scene, camera);
+            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = CONFIG.bloom.threshold;
+            bloomPass.strength = CONFIG.bloom.strength;
+            bloomPass.radius = CONFIG.bloom.radius;
+
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            // 3. Controls
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.maxPolarAngle = Math.PI / 1.5;
+
+            // 4. Lighting
+            const ambientLight = new THREE.AmbientLight(CONFIG.colors.gold, 0.4);
+            scene.add(ambientLight);
+
+            const spotLight = new THREE.SpotLight(CONFIG.colors.gold, 5000);
+            spotLight.position.set(20, 60, 20);
+            spotLight.angle = 0.5;
+            spotLight.penumbra = 0.5;
+            scene.add(spotLight);
+
+            const blueFill = new THREE.DirectionalLight(CONFIG.colors.blue, 1.5);
+            blueFill.position.set(-20, 10, -20);
+            scene.add(blueFill);
+
+            // 5. Build Scene Objects
+            createStarField();
+            createTreeStructure();
+            createDecorations();
+            createTopStar();
+            createBlinkingLights();
+            
+            // 6. Listeners
+            window.addEventListener('resize', onWindowResize);
+            document.getElementById('explode-slider').addEventListener('input', (e) => {
+                state.targetExplosion = parseFloat(e.target.value);
+            });
+            document.getElementById('photo-upload').addEventListener('change', handlePhotoUpload);
+            document.getElementById('cam-btn').addEventListener('click', enableCam);
+
+            // 7. Start Loop
+            document.getElementById('loading-screen').style.opacity = 0;
+            setTimeout(() => document.getElementById('loading-screen').style.display = 'none', 1000);
+            
+            animate();
+        }
+
+        // --- Object Creation Functions ---
+
+        function createStarField() {
+            const geometry = new THREE.BufferGeometry();
+            const vertices = [];
+            for (let i = 0; i < 3000; i++) {
+                const x = THREE.MathUtils.randFloatSpread(400);
+                const y = THREE.MathUtils.randFloatSpread(400);
+                const z = THREE.MathUtils.randFloatSpread(400);
+                vertices.push(x, y, z);
+            }
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+            const material = new THREE.PointsMaterial({ color: 0xFFFFFF, size: 0.5, transparent: true, opacity: 0.8 });
+            const stars = new THREE.Points(geometry, material);
+            scene.add(stars);
+        }
+
+        function createTreeStructure() {
+            // Cone shape math
+            const geometry = new THREE.BufferGeometry();
+            const positions = [];
+            const originalPositions = []; // Store for explosion logic
+
+            for (let i = 0; i < CONFIG.tree.particleCount; i++) {
+                // Height ratio (0 = bottom, 1 = top)
+                const h = Math.random(); 
+                const y = h * CONFIG.tree.height - (CONFIG.tree.height/2);
+                
+                // Radius at this height
+                const r = (1 - h) * CONFIG.tree.radius;
+                
+                const angle = Math.random() * Math.PI * 2;
+                // Add some volume thickness
+                const rVol = r * Math.sqrt(Math.random()); 
+
+                const x = rVol * Math.cos(angle);
+                const z = rVol * Math.sin(angle);
+
+                positions.push(x, y, z);
+                originalPositions.push(x, y, z);
+            }
+
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            // Store original positions in a custom attribute for shader or JS manipulation
+            geometry.setAttribute('initialPosition', new THREE.Float32BufferAttribute(originalPositions, 3));
+
+            const material = new THREE.PointsMaterial({
+                color: 0x004411,
+                size: 0.3,
+                sizeAttenuation: true,
+                blending: THREE.AdditiveBlending
+            });
+
+            treeParticles = new THREE.Points(geometry, material);
+            scene.add(treeParticles);
+        }
+
+        function createDecorations() {
+            const geometryBox = new THREE.BoxGeometry(0.8, 0.8, 0.8);
+            const geometrySphere = new THREE.SphereGeometry(0.5, 16, 16);
+            
+            // Material: High Gloss Metal
+            const material = new THREE.MeshStandardMaterial({
+                roughness: 0.1,
+                metalness: 0.9,
+                color: 0xffffff
+            });
+
+            // We combine geometries? No, easier to use one Multi-material or just mix shapes.
+            // Let's stick to Boxes and Spheres in separate calls or just use Spheres for simplicity in code density, 
+            // but the prompt asks for cubes and spheres. 
+            // Implementation: We will create TWO InstancedMeshes.
+            
+            const total = CONFIG.tree.decoCount;
+            const split = Math.floor(total / 2);
+
+            decorationsInstancedMesh = new THREE.Group();
+
+            setupInstancedMesh(geometryBox, split, "box");
+            setupInstancedMesh(geometrySphere, total - split, "sphere");
+
+            scene.add(decorationsInstancedMesh);
+        }
+
+        function setupInstancedMesh(geometry, count, type) {
+            const material = new THREE.MeshStandardMaterial({
+                roughness: 0.15,
+                metalness: 0.8,
+            });
+            const mesh = new THREE.InstancedMesh(geometry, material, count);
+            const dummy = new THREE.Object3D();
+            const colors = [];
+            const palette = [CONFIG.colors.red, CONFIG.colors.blue, CONFIG.colors.gold, CONFIG.colors.silver];
+
+            for(let i=0; i<count; i++) {
+                // Surface position
+                const h = Math.random();
+                const y = h * CONFIG.tree.height - (CONFIG.tree.height/2);
+                const r = (1 - h) * CONFIG.tree.radius + 0.5; // Slightly outside
+                const angle = Math.random() * Math.PI * 2;
+
+                const x = r * Math.cos(angle);
+                const z = r * Math.sin(angle);
+
+                dummy.position.set(x, y, z);
+                
+                // Random rotation
+                dummy.rotation.set(Math.random()*Math.PI, Math.random()*Math.PI, Math.random()*Math.PI);
+                
+                const scale = 0.5 + Math.random() * 0.5;
+                dummy.scale.set(scale, scale, scale);
+
+                dummy.updateMatrix();
+                mesh.setMatrixAt(i, dummy.matrix);
+
+                // Color
+                const col = new THREE.Color(palette[Math.floor(Math.random() * palette.length)]);
+                mesh.setColorAt(i, col);
+
+                // Save data for animation
+                // Direction is normalized vector from center (0, y, 0) to (x, y, z)
+                const dir = new THREE.Vector3(x, 0, z).normalize();
+                // Add some vertical spread for explosion
+                dir.y = (Math.random() - 0.5) * 0.5; 
+                dir.normalize();
+
+                decoData.push({
+                    mesh: mesh,
+                    index: i,
+                    initialMatrix: dummy.matrix.clone(),
+                    direction: dir,
+                    distance: 10 + Math.random() * 15, // How far they fly
+                    rotationSpeed: { x: Math.random()*0.02, y: Math.random()*0.02 }
+                });
+            }
+            mesh.instanceMatrix.needsUpdate = true;
+            mesh.instanceColor.needsUpdate = true;
+            decorationsInstancedMesh.add(mesh);
+        }
+
+        function createTopStar() {
+            const geometry = new THREE.IcosahedronGeometry(1.5, 0);
+            const material = new THREE.MeshStandardMaterial({
+                color: CONFIG.colors.gold,
+                emissive: CONFIG.colors.gold,
+                emissiveIntensity: 0.8,
+                roughness: 0,
+                metalness: 1
+            });
+            starMesh = new THREE.Mesh(geometry, material);
+            starMesh.position.set(0, CONFIG.tree.height/2 + 1, 0);
+            scene.add(starMesh);
+        }
+
+        function createBlinkingLights() {
+            const geometry = new THREE.BufferGeometry();
+            const positions = [];
+            const colors = [];
+            const colorPalette = [
+                new THREE.Color(1, 0, 0),
+                new THREE.Color(0, 1, 0),
+                new THREE.Color(0, 0, 1),
+                new THREE.Color(1, 1, 0)
+            ];
+
+            for (let i = 0; i < CONFIG.tree.lightCount; i++) {
+                const h = Math.random();
+                const y = h * CONFIG.tree.height - (CONFIG.tree.height/2);
+                const r = (1 - h) * CONFIG.tree.radius + 0.8; // Stick out further
+                const angle = Math.random() * Math.PI * 2;
+                positions.push(r * Math.cos(angle), y, r * Math.sin(angle));
+                
+                const col = colorPalette[Math.floor(Math.random() * colorPalette.length)];
+                colors.push(col.r, col.g, col.b);
+            }
+
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.6,
+                vertexColors: true,
+                transparent: true,
+                opacity: 1,
+                blending: THREE.AdditiveBlending
+            });
+
+            blinkLights = new THREE.Points(geometry, material);
+            // Custom attribute to store initial positions for explosion
+            blinkLights.geometry.setAttribute('initialPosition', blinkLights.geometry.attributes.position.clone());
+            scene.add(blinkLights);
+        }
+
+        // --- Logic: Photo Spiral ---
+
+        function handlePhotoUpload(event) {
+            const files = event.target.files;
+            if (!files.length) return;
+
+            // Remove existing photos
+            if (photosGroup) scene.remove(photosGroup);
+            photosGroup = new THREE.Group();
+            scene.add(photosGroup);
+            photoData = [];
+
+            const count = files.length;
+            const heightStep = (CONFIG.tree.height - 4) / count; // Leave space at top/bottom
+            
+            // Texture loader
+            const loader = new THREE.TextureLoader();
+
+            Array.from(files).forEach((file, index) => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    const img = new Image();
+                    img.src = e.target.result;
+                    img.onload = () => {
+                        const texture = new THREE.Texture(img);
+                        texture.needsUpdate = true;
+                        texture.colorSpace = THREE.SRGBColorSpace;
+                        texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+                        texture.minFilter = THREE.LinearFilter;
+                        texture.magFilter = THREE.LinearFilter;
+
+                        createPhotoFrame(texture, index, count);
+                    };
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+
+        function createPhotoFrame(texture, index, total) {
+            // Polaroid Frame Geometry
+            const frameGeo = new THREE.PlaneGeometry(3.5, 4.2);
+            const frameMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
+            const frame = new THREE.Mesh(frameGeo, frameMat);
+
+            // Photo Geometry
+            const photoGeo = new THREE.PlaneGeometry(3, 3);
+            const photoMat = new THREE.MeshBasicMaterial({ map: texture });
+            const photo = new THREE.Mesh(photoGeo, photoMat);
+            photo.position.set(0, 0.3, 0.05); // Offset from frame
+            frame.add(photo);
+
+            // Spiral Math
+            // Spiral from top (high Y) to bottom (low Y)
+            const t = index / total; 
+            const y = (CONFIG.tree.height/2 - 2) - (t * (CONFIG.tree.height - 4));
+            
+            // Spiral rotations (e.g., 3 full turns)
+            const turns = 4;
+            const angle = t * Math.PI * 2 * turns;
+            
+            // Calculate radius at this height
+            const h_normalized = (y + CONFIG.tree.height/2) / CONFIG.tree.height;
+            const r = (1 - h_normalized) * CONFIG.tree.radius + 1.5; // Offset from tree
+
+            const x = r * Math.cos(angle);
+            const z = r * Math.sin(angle);
+
+            frame.position.set(x, y, z);
+            
+            // Orientation: Look at center, then flip 180 (so front faces out)
+            frame.lookAt(0, y, 0);
+            frame.rotateY(Math.PI);
+            
+            // Tilt slightly up (like resting on branches)
+            frame.rotateX(-0.15);
+
+            photosGroup.add(frame);
+
+            // Store for explosion
+            const dir = new THREE.Vector3(x, 0, z).normalize();
+            dir.y = (Math.random() - 0.5) * 0.2;
+            
+            photoData.push({
+                mesh: frame,
+                initialPos: new THREE.Vector3(x, y, z),
+                initialRot: frame.rotation.clone(),
+                direction: dir,
+                distance: 10 + Math.random() * 5
+            });
+        }
+
+
+        // --- Logic: MediaPipe & AI ---
+        
+        async function enableCam() {
+            const vision = await FilesetResolver.forVisionTasks(
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.9/wasm"
+            );
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: {
+                    modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
+                    delegate: "GPU"
+                },
+                runningMode: "VIDEO",
+                numHands: 1
+            });
+            
+            navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
+                video.srcObject = stream;
+                video.addEventListener("loadeddata", () => {
+                    webcamRunning = true;
+                    document.getElementById('webcam-container').style.display = 'block';
+                    document.getElementById('gesture-status').innerText = "Mode: Camera Active - Show Hand";
+                    document.getElementById('cam-btn').style.display = 'none';
+                });
+            }).catch(err => {
+                alert("Camera permission denied.");
+            });
+        }
+
+        function predictWebcam() {
+            let now = performance.now();
+            if (video.currentTime !== lastVideoTime) {
+                lastVideoTime = video.currentTime;
+                const results = handLandmarker.detectForVideo(video, now);
+                
+                if (results.landmarks && results.landmarks.length > 0) {
+                    const landmarks = results.landmarks[0];
+                    
+                    // 1. Pinch Detection (Thumb Tip [4] to Wrist [0])
+                    // Actually, prompt says "Fingertip to Wrist distance" for Open/Close
+                    // Let's use Middle Finger Tip [12] to Wrist [0]
+                    const wrist = landmarks[0];
+                    const tip = landmarks[12];
+                    const distance = Math.sqrt(
+                        Math.pow(wrist.x - tip.x, 2) + Math.pow(wrist.y - tip.y, 2)
+                    );
+                    
+                    // Map distance to explosion. 
+                    // Open hand ~ 0.3-0.5 distance, Closed fist ~ 0.1-0.2
+                    // We normalize: 0.15 -> 0, 0.4 -> 1
+                    let factor = (distance - 0.15) / (0.4 - 0.15);
+                    factor = Math.max(0, Math.min(1, factor));
+                    
+                    // Smoothly update target
+                    state.targetExplosion = factor;
+
+                    // 2. Rotation (Palm X position)
+                    // landmarks x is 0-1 (left to right in video frame)
+                    const palmX = wrist.x;
+                    // Center is 0.5. Left < 0.5, Right > 0.5
+                    // We want: Left side of screen -> Rotate Left.
+                    // Note: Webcam is mirrored in CSS (scaleX -1), but data might be raw. 
+                    // Usually MediaPipe x=0 is left of image.
+                    
+                    if (palmX < 0.4) {
+                        state.targetRotationSpeed = -0.02; // Rotate Left
+                    } else if (palmX > 0.6) {
+                        state.targetRotationSpeed = 0.02; // Rotate Right
+                    } else {
+                        state.targetRotationSpeed = 0.002; // Idle
+                    }
+
+                    document.getElementById('gesture-status').innerText = `Hand: ${Math.round(factor*100)}% Open`;
+                } else {
+                    // No hand? return to idle
+                    state.targetRotationSpeed = 0.002;
+                }
+            }
+            if(webcamRunning) requestAnimationFrame(predictWebcam);
+        }
+
+
+        // --- Animation Loop ---
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const delta = 0.016; // approx 60fps
+            state.time += delta;
+
+            // 1. Lerp State
+            state.explosion = THREE.MathUtils.lerp(state.explosion, state.targetExplosion, 0.05);
+            state.rotationSpeed = THREE.MathUtils.lerp(state.rotationSpeed, state.targetRotationSpeed, 0.05);
+            
+            // Sync slider if camera controls it
+            if(webcamRunning) {
+                document.getElementById('explode-slider').value = state.explosion;
+            }
+
+            // 2. Rotate Scene
+            // We rotate the camera container or the whole scene. 
+            // Rotating scene is easier.
+            scene.rotation.y += state.rotationSpeed;
+
+            // 3. Update Tree Particles (Expansion)
+            const positions = treeParticles.geometry.attributes.position.array;
+            const initials = treeParticles.geometry.attributes.initialPosition.array;
+            
+            // Optimization: Only update if explosion > 0.01
+            if (state.explosion > 0.001 || state.explosion < 0.999) {
+                for(let i=0; i<CONFIG.tree.particleCount; i++) {
+                    const ix = i*3, iy = i*3+1, iz = i*3+2;
+                    
+                    const ox = initials[ix];
+                    const oy = initials[iy];
+                    const oz = initials[iz];
+
+                    // Explode outward direction (normalized x,z)
+                    // We add a "Float" effect using sin/cos based on time
+                    const floatY = Math.sin(state.time * 2 + ox) * 0.5 * state.explosion;
+                    
+                    // Simple radial expansion
+                    const expDist = 15 * state.explosion;
+                    const len = Math.sqrt(ox*ox + oz*oz);
+                    const nx = ox/len, nz = oz/len;
+
+                    positions[ix] = THREE.MathUtils.lerp(ox, ox + nx * expDist, state.explosion);
+                    positions[iy] = THREE.MathUtils.lerp(oy, oy + floatY, state.explosion);
+                    positions[iz] = THREE.MathUtils.lerp(oz, oz + nz * expDist, state.explosion);
+                }
+                treeParticles.geometry.attributes.position.needsUpdate = true;
+            }
+
+            // 4. Update Decorations (InstancedMesh)
+            // We update the matrices
+            const dummy = new THREE.Object3D();
+            decoData.forEach(data => {
+                // Initial Matrix -> decompose to pos/rot/scale
+                const pos = new THREE.Vector3();
+                const quat = new THREE.Quaternion();
+                const scale = new THREE.Vector3();
+                data.initialMatrix.decompose(pos, quat, scale);
+
+                // Calculate Exploded Position
+                const targetPos = pos.clone().add(data.direction.clone().multiplyScalar(data.distance));
+                const currentPos = new THREE.Vector3().lerpVectors(pos, targetPos, state.explosion);
+
+                // Add Float
+                currentPos.y += Math.sin(state.time * 2 + data.index) * 0.5 * state.explosion;
+
+                // Add Rotation while exploding
+                if(state.explosion > 0.1) {
+                    dummy.rotation.x += data.rotationSpeed.x;
+                    dummy.rotation.y += data.rotationSpeed.y;
+                } else {
+                    // Reset rotation logic is complex with InstancedMesh without storing initial rotation separately
+                    // For simplicity, we just keep spinning slowly or let it be
+                    dummy.setRotationFromQuaternion(quat);
+                }
+
+                dummy.position.copy(currentPos);
+                dummy.scale.copy(scale);
+                dummy.updateMatrix();
+                
+                data.mesh.setMatrixAt(data.index, dummy.matrix);
+            });
+            decorationsInstancedMesh.children.forEach(m => m.instanceMatrix.needsUpdate = true);
+
+
+            // 5. Update Photos (Group)
+            if (photoData.length > 0) {
+                photoData.forEach(data => {
+                    // Position
+                    const targetPos = data.initialPos.clone().add(data.direction.clone().multiplyScalar(data.distance));
+                    const currentPos = new THREE.Vector3().lerpVectors(data.initialPos, targetPos, state.explosion);
+                    currentPos.y += Math.sin(state.time + currentPos.x) * 0.3 * state.explosion;
+                    data.mesh.position.copy(currentPos);
+
+                    // Scale
+                    const targetScale = 3.0;
+                    const scaleVal = THREE.MathUtils.lerp(1, targetScale, state.explosion);
+                    data.mesh.scale.setScalar(scaleVal);
+
+                    // Rotation: Look at camera if exploded? Or just float randomly?
+                    // Prompt says "Slow rotation". Let's just maintain spiral orientation but allow slight wobble.
+                    data.mesh.rotation.copy(data.initialRot);
+                    if(state.explosion > 0.1) {
+                         data.mesh.rotateY(Math.sin(state.time * 0.5) * 0.2 * state.explosion);
+                    }
+                });
+            }
+
+            // 6. Blinking Lights
+            if (blinkLights) {
+                 // Blink logic: Change opacity or scale randomly
+                 // Or actually change color intensity. 
+                 // Since we used vertex colors, we can't easily change individual intensity without iterating attribute.
+                 // Let's just expand them like the tree.
+                 const lPos = blinkLights.geometry.attributes.position.array;
+                 const lInit = blinkLights.geometry.attributes.initialPosition.array;
+                 
+                 for(let i=0; i<CONFIG.tree.lightCount; i++) {
+                     const ix = i*3, iy = i*3+1, iz = i*3+2;
+                     const ox = lInit[ix], oz = lInit[iz];
+                     const expDist = 16 * state.explosion; // Slightly further than tree
+                     const len = Math.sqrt(ox*ox + oz*oz);
+                     
+                     // Blink effect (simulated by moving slightly in/out or scale shader - here simplified to position jitter)
+                     const blink = Math.sin(state.time * 10 + i) > 0.8 ? 1.2 : 1.0; 
+
+                     lPos[ix] = THREE.MathUtils.lerp(ox, (ox/len) * (len + expDist), state.explosion) * blink;
+                     lPos[iy] = THREE.MathUtils.lerp(lInit[iy], lInit[iy] + Math.sin(state.time*3+i)*0.5*state.explosion, state.explosion);
+                     lPos[iz] = THREE.MathUtils.lerp(oz, (oz/len) * (len + expDist), state.explosion) * blink;
+                 }
+                 blinkLights.geometry.attributes.position.needsUpdate = true;
+            }
+
+            controls.update();
+            composer.render();
+            
+            // Trigger media pipe loop separately
+            if(webcamRunning && lastVideoTime === -1) {
+                predictWebcam();
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // Run Init
+        init();
+
+    </script>
+</body>
+</html>
